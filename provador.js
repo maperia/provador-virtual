@@ -13,7 +13,7 @@
   'use strict';
 
   if (window.__maperiaProvador) { return; }
-  var API = window.__maperiaProvador = { versao: '0.8.0' };
+  var API = window.__maperiaProvador = { versao: '0.8.1' };
 
   /* =====================================================================
    * CONFIGURAÇÃO CENTRAL
@@ -1547,18 +1547,21 @@
         filhos.push(btn('Usar uma foto da parede', semApi ? 'pri' : 'sec', function () { self.escolherFoto(); }));
         // iPhone fora do Safari (Instagram, Chrome…): o AR da Apple só abre no Safari
         if (Compat.ios() && this.arTipo === '' && this.temMedidas()) {
-          filhos.push(h('div', { class: 'aviso' }, [
-            document.createTextNode('Para ver o quadro na parede em realidade aumentada, com tamanho real, abra esta página no Safari. '),
-            h('button', { class: 'btn sec', style: 'margin-top:10px', text: 'Copiar o link', onclick: function () { self.copiarLink(); } })
+          filhos.push(h('div', { class: 'alt' }, [
+            document.createTextNode('Para ver em tamanho real, abra no Safari · '),
+            h('button', { text: 'copiar link', onclick: function () { self.copiarLink(); } })
           ]));
         }
       }
       if ((interno || semApi) && !comAR && !Compat.ios()) {
-        filhos.push(h('div', { class: 'aviso', text: interno
-          ? 'Você está no navegador do ' + interno + ', que pode bloquear a câmera ao vivo. Se não abrir, use uma foto da parede ou abra esta página no ' + (Compat.ios() ? 'Safari' : 'Chrome') + '.'
-          : 'Este navegador não libera a câmera ao vivo. Você pode usar uma foto da parede.' }));
+        filhos.push(interno
+          ? h('div', { class: 'alt' }, [
+            document.createTextNode('Se a câmera não abrir, abra no Chrome · '),
+            h('button', { text: 'copiar link', onclick: function () { self.copiarLink(); } })
+          ])
+          : h('div', { class: 'alt', text: 'Este navegador não libera a câmera. Use uma foto da parede.' }));
       }
-      filhos.push(h('p', { class: 'peq', text: 'A câmera só é usada para mostrar o quadro no seu ambiente, e o sensor de movimento só para estimar a distância da parede. Tudo fica no seu celular: nada é gravado nem enviado.' }));
+      filhos.push(h('p', { class: 'peq', text: 'Nada é gravado nem enviado.' }));
     } else if (tipo === 'retornoAR') {
       var tr = this.tamanho();
       if (this.textura) {
