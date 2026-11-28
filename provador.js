@@ -13,7 +13,7 @@
   'use strict';
 
   if (window.__maperiaProvador) { return; }
-  var API = window.__maperiaProvador = { versao: '0.7.2' };
+  var API = window.__maperiaProvador = { versao: '0.8.0' };
 
   /* =====================================================================
    * CONFIGURAÇÃO CENTRAL
@@ -77,7 +77,10 @@
     campoVisaoGraus: 69,       // campo de visão da câmera principal no lado maior da imagem (celulares ~26 mm)
     alturaCelularCm: 130,      // altura típica do celular na mão, em pé
     distanciaPadraoCm: 250,    // distância usada quando não dá para estimar
-    espessuraCm: 2             // espessura do quadro no modelo 3D do AR (aproximada, só visual)
+    espessuraCm: 1.5,          // altura da moldura no modelo 3D do AR ("1,5 cm de largura e 1,5 cm de altura", foto de detalhe da galeria)
+    molduraCm: 1.5,            // largura da moldura quando não dá para medir na foto
+    rebaixoArteCm: 0.5,        // quanto a arte fica abaixo da frente da moldura (relevo, só visual)
+    corMolduraPadrao: [196, 150, 98]   // cor da lateral quando não dá para medir na foto (madeira natural)
   };
 
   /* =====================================================================
@@ -936,42 +939,123 @@
     return new Blob(partes, { type: 'model/vnd.usdz+zip' });
   }
   function n6(v) { return (Math.round(v * 1e6) / 1e6).toString(); }
-  // modelo do quadro em pé (Y para cima), frente para +Z, verso encostado em z = 0
-  function usdaQuadro(lCm, aCm, variante) {
+
+  // Mede a moldura na foto do quadro (textura): largura de cada lado (fração da foto) e a cor dela.
+  // Anda de cada borda para dentro até a cor mudar (fim da madeira/metal, começo da arte).
+  function medirMoldura(canvas, lCm, aCm) {
+    var padrao = { fx: CONFIG.molduraCm / lCm, fy: CONFIG.molduraCm / aCm, cor: CONFIG.corMolduraPadrao, medida: false };
+    try {
+      var W = canvas.width, H = canvas.height;
+      if (!W || !H) { return padrao; }
+      var px = canvas.getContext('2d').getImageData(0, 0, W, H).data;
+      var pega = function (x, y) { var i = (y * W + x) * 4; return [px[i], px[i + 1], px[i + 2]]; };
+      var dist = function (a, b) { return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]); };
+      var maxPx = function (tot, cm) { return Math.round(tot * 4 / cm); };   // moldura de no máximo 4 cm
+      var lados = [], cores = [];
+      // [x0, y0, dx, dy, passo ao longo, total na direção, medida em cm na direção]
+      var cfg = [
+        { ini: function (k) { return [1, k]; }, d: [1, 0], tot: W, cm: lCm, ao: H },
+        { ini: function (k) { return [W - 2, k]; }, d: [-1, 0], tot: W, cm: lCm, ao: H },
+        { ini: function (k) { return [k, 1]; }, d: [0, 1], tot: H, cm: aCm, ao: W },
+        { ini: function (k) { return [k, H - 2]; }, d: [0, -1], tot: H, cm: aCm, ao: W }
+      ];
+      for (var s = 0; s < 4; s++) {
+        var c = cfg[s], prof = [];
+        for (var t = 2; t <= 8; t++) {
+          // referência a 0,4 cm da borda (já dentro da moldura; o 1º pixel pode ser sombra ou fundo branco)
+          var ini0 = Math.max(3, Math.round(c.tot * 0.4 / c.cm)), p0 = c.ini(Math.round(c.ao * t / 10));
+          var x = p0[0] + c.d[0] * ini0, y = p0[1] + c.d[1] * ini0, borda = pega(x, y), n = ini0, fora = 0, lim = maxPx(c.tot, c.cm);
+          while (n < lim) {
+            x += c.d[0]; y += c.d[1]; n++;
+            if (dist(pega(x, y), borda) > 70) { if (++fora >= 2) { n -= 1; break; } } else { fora = 0; }
+          }
+          if (n < lim) {
+            prof.push(n);
+            var meio = c.ini(Math.round(c.ao * t / 10));
+            cores.push(pega(meio[0] + c.d[0] * Math.max(1, Math.round(n / 2)), meio[1] + c.d[1] * Math.max(1, Math.round(n / 2))));
+          }
+        }
+        prof.sort(function (a, b) { return a - b; });
+        if (prof.length >= 4) { lados.push(prof[Math.floor(prof.length / 2)] / c.tot * c.cm); }
+      }
+      // a moldura real tem a mesma largura nos quatro lados: usa a mediana dos lados medidos (em cm)
+      lados.sort(function (a, b) { return a - b; });
+      var cm = lados.length >= 2 ? (lados[Math.floor((lados.length - 1) / 2)] + lados[Math.floor(lados.length / 2)]) / 2 : 0;
+      if (!(cm >= 0.6 && cm <= 4)) { cm = CONFIG.molduraCm; }   // fora de 0,6 a 4 cm: medida padrão
+      var fx = cm / lCm, fy = cm / aCm;
+      var cor = padrao.cor;
+      if (cores.length >= 8) {
+        var soma = [0, 0, 0];
+        for (var k = 0; k < cores.length; k++) { soma[0] += cores[k][0]; soma[1] += cores[k][1]; soma[2] += cores[k][2]; }
+        cor = [soma[0] / cores.length, soma[1] / cores.length, soma[2] / cores.length];
+      }
+      return { fx: fx, fy: fy, cor: cor, medida: true };
+    } catch (e) { log('moldura', e); return padrao; }
+  }
+  // cor sRGB (0-255) → linear (0-1), que é o que o USD espera em diffuseColor
+  function linear(c) { c = c / 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+
+  // modelo do quadro em pé (Y para cima), frente para +Z, verso encostado em z = 0.
+  // Moldura em relevo: o anel da moldura fica na frente (z = d), com a parte da foto que mostra a
+  // moldura; a arte fica rebaixada (z = d - rebaixo); as paredes internas e as laterais têm a cor da
+  // moldura medida na foto; o verso é preto (fundo em foam board preto, como o quadro real).
+  function usdaQuadro(lCm, aCm, variante, mold) {
+    mold = mold || { fx: CONFIG.molduraCm / lCm, fy: CONFIG.molduraCm / aCm, cor: CONFIG.corMolduraPadrao };
     var w = lCm / 100, hh = aCm / 100, d = CONFIG.espessuraCm / 100, x = w / 2;
+    var za = d - CONFIG.rebaixoArteCm / 100, fw = mold.fx * w, fh = mold.fy * hh;
     function q(p) { return '(' + n6(p[0]) + ', ' + n6(p[1]) + ', ' + n6(p[2]) + ')'; }
-    var A = [-x, 0, 0], B = [x, 0, 0], C = [x, hh, 0], D = [-x, hh, 0], A2 = [-x, 0, d], B2 = [x, 0, d], C2 = [x, hh, d], D2 = [-x, hh, d];
-    var corpo = [[B, A, D, C], [A, A2, D2, D], [B2, B, C, C2], [D2, C2, C, D], [A, B, B2, A2]];
-    var nCorpo = [[0, 0, -1], [-1, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0]], pts = [], nrm = [], idx = [], cont = [];
-    for (var i = 0; i < corpo.length; i++) {
-      for (var j = 0; j < 4; j++) { pts.push(q(corpo[i][j])); nrm.push(q(nCorpo[i])); idx.push(i * 4 + j); }
-      cont.push(4);
+    function uv(p) { return '(' + n6((p[0] + x) / w) + ', ' + n6(p[1] / hh) + ')'; }
+    function malha(faces, normais, comUV) {
+      var pts = [], nrm = [], idx = [], cont = [], st = [];
+      for (var i = 0; i < faces.length; i++) {
+        for (var j = 0; j < 4; j++) { pts.push(q(faces[i][j])); nrm.push(q(normais[i])); idx.push(i * 4 + j); if (comUV) { st.push(uv(faces[i][j])); } }
+        cont.push(4);
+      }
+      return { pts: pts, nrm: nrm, idx: idx, cont: cont, st: st };
     }
+    function mesh(nome, m, material) {
+      return '        def Mesh "' + nome + '" (\n            prepend apiSchemas = ["MaterialBindingAPI"]\n        )\n        {\n' +
+        '            int[] faceVertexCounts = [' + m.cont.join(', ') + ']\n            int[] faceVertexIndices = [' + m.idx.join(', ') + ']\n' +
+        '            rel material:binding = </Quadro/Materiais/' + material + '>\n' +
+        '            normal3f[] normals = [' + m.nrm.join(', ') + '] (\n                interpolation = "faceVarying"\n            )\n' +
+        '            point3f[] points = [' + m.pts.join(', ') + ']\n' +
+        (m.st.length ? '            texCoord2f[] primvars:st = [' + m.st.join(', ') + '] (\n                interpolation = "faceVarying"\n            )\n' : '') +
+        '            uniform token subdivisionScheme = "none"\n        }\n';
+    }
+    function cor(nome, c, rug) {
+      return '        def Material "' + nome + '"\n        {\n            token outputs:surface.connect = </Quadro/Materiais/' + nome + '/Superficie.outputs:surface>\n' +
+        '            def Shader "Superficie"\n            {\n                uniform token info:id = "UsdPreviewSurface"\n' +
+        '                color3f inputs:diffuseColor = (' + n6(c[0]) + ', ' + n6(c[1]) + ', ' + n6(c[2]) + ')\n                float inputs:metallic = 0\n                float inputs:roughness = ' + rug + '\n                token outputs:surface\n            }\n        }\n';
+    }
+    // cantos externos (frente e verso) e internos (borda interna da moldura, na frente e no fundo da arte)
+    var Ef = [[-x, 0, d], [x, 0, d], [x, hh, d], [-x, hh, d]], Ev = [[-x, 0, 0], [x, 0, 0], [x, hh, 0], [-x, hh, 0]];
+    var If = [[-x + fw, fh, d], [x - fw, fh, d], [x - fw, hh - fh, d], [-x + fw, hh - fh, d]];
+    var Ia = [[-x + fw, fh, za], [x - fw, fh, za], [x - fw, hh - fh, za], [-x + fw, hh - fh, za]];
+    var arte = malha([[Ia[0], Ia[1], Ia[2], Ia[3]]], [[0, 0, 1]], true);
+    var anel = malha([[Ef[0], Ef[1], If[1], If[0]], [Ef[1], Ef[2], If[2], If[1]], [Ef[2], Ef[3], If[3], If[2]], [Ef[3], Ef[0], If[0], If[3]]],
+      [[0, 0, 1], [0, 0, 1], [0, 0, 1], [0, 0, 1]], true);
+    var dentro = malha([[If[0], If[1], Ia[1], Ia[0]], [If[1], If[2], Ia[2], Ia[1]], [If[2], If[3], Ia[3], Ia[2]], [If[3], If[0], Ia[0], Ia[3]]],
+      [[0, 1, 0], [-1, 0, 0], [0, -1, 0], [1, 0, 0]], false);
+    var lados = malha([[Ev[0], Ef[0], Ef[3], Ev[3]], [Ef[1], Ev[1], Ev[2], Ef[2]], [Ef[3], Ef[2], Ev[2], Ev[3]], [Ev[0], Ev[1], Ef[1], Ef[0]]],
+      [[-1, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0]], false);
+    var verso = malha([[Ev[1], Ev[0], Ev[3], Ev[2]]], [[0, 0, -1]], false);
+    var cl = [linear(mold.cor[0]), linear(mold.cor[1]), linear(mold.cor[2])];
     var vertical = variante === 'vertical';
     var ancora = vertical ? '    token preliminary:anchoring:type = "plane"\n    token preliminary:planeAnchoring:alignment = "vertical"\n' : '';
     var giro = vertical ? '        double3 xformOp:rotateXYZ = (-90, 0, 0)\n        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]\n' : '';
     return '#usda 1.0\n(\n    customLayerData = {\n        string creator = "Maperia - provador virtual"\n    }\n    defaultPrim = "Quadro"\n    metersPerUnit = 1\n    upAxis = "Y"\n)\n\n' +
       'def Xform "Quadro" (\n    assetInfo = {\n        string name = "Quadro"\n    }\n    kind = "component"\n)\n{\n' + ancora +
       '    def Xform "Geometria"\n    {\n' + giro +
-      '        def Mesh "Frente" (\n            prepend apiSchemas = ["MaterialBindingAPI"]\n        )\n        {\n            int[] faceVertexCounts = [4]\n            int[] faceVertexIndices = [0, 1, 2, 3]\n' +
-      '            rel material:binding = </Quadro/Materiais/Arte>\n' +
-      '            normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (\n                interpolation = "vertex"\n            )\n' +
-      '            point3f[] points = [' + [q(A2), q(B2), q(C2), q(D2)].join(', ') + ']\n' +
-      '            texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (\n                interpolation = "vertex"\n            )\n' +
-      '            uniform token subdivisionScheme = "none"\n        }\n' +
-      '        def Mesh "Corpo" (\n            prepend apiSchemas = ["MaterialBindingAPI"]\n        )\n        {\n            int[] faceVertexCounts = [' + cont.join(', ') + ']\n            int[] faceVertexIndices = [' + idx.join(', ') + ']\n' +
-      '            rel material:binding = </Quadro/Materiais/Madeira>\n' +
-      '            normal3f[] normals = [' + nrm.join(', ') + '] (\n                interpolation = "vertex"\n            )\n' +
-      '            point3f[] points = [' + pts.join(', ') + ']\n            uniform token subdivisionScheme = "none"\n        }\n    }\n' +
+      mesh('Arte', arte, 'Foto') + mesh('MolduraFrente', anel, 'Foto') + mesh('MolduraDentro', dentro, 'Moldura') +
+      mesh('Laterais', lados, 'Moldura') + mesh('Verso', verso, 'Verso') + '    }\n' +
       '    def Scope "Materiais"\n    {\n' +
-      '        def Material "Arte"\n        {\n            token outputs:surface.connect = </Quadro/Materiais/Arte/Superficie.outputs:surface>\n' +
+      '        def Material "Foto"\n        {\n            token outputs:surface.connect = </Quadro/Materiais/Foto/Superficie.outputs:surface>\n' +
       '            def Shader "Superficie"\n            {\n                uniform token info:id = "UsdPreviewSurface"\n' +
-      '                color3f inputs:diffuseColor.connect = </Quadro/Materiais/Arte/Textura.outputs:rgb>\n                float inputs:metallic = 0\n                float inputs:roughness = 0.85\n                token outputs:surface\n            }\n' +
+      '                color3f inputs:diffuseColor.connect = </Quadro/Materiais/Foto/Textura.outputs:rgb>\n                float inputs:metallic = 0\n                float inputs:roughness = 0.85\n                token outputs:surface\n            }\n' +
       '            def Shader "LeitorUV"\n            {\n                uniform token info:id = "UsdPrimvarReader_float2"\n                string inputs:varname = "st"\n                float2 outputs:result\n            }\n' +
       '            def Shader "Textura"\n            {\n                uniform token info:id = "UsdUVTexture"\n                asset inputs:file = @textures/arte.jpg@\n' +
-      '                float2 inputs:st.connect = </Quadro/Materiais/Arte/LeitorUV.outputs:result>\n                token inputs:wrapS = "clamp"\n                token inputs:wrapT = "clamp"\n                float3 outputs:rgb\n            }\n        }\n' +
-      '        def Material "Madeira"\n        {\n            token outputs:surface.connect = </Quadro/Materiais/Madeira/Superficie.outputs:surface>\n' +
-      '            def Shader "Superficie"\n            {\n                uniform token info:id = "UsdPreviewSurface"\n                color3f inputs:diffuseColor = (0.72, 0.52, 0.32)\n                float inputs:metallic = 0\n                float inputs:roughness = 0.7\n                token outputs:surface\n            }\n        }\n    }\n}\n';
+      '                float2 inputs:st.connect = </Quadro/Materiais/Foto/LeitorUV.outputs:result>\n                token inputs:wrapS = "clamp"\n                token inputs:wrapT = "clamp"\n                float3 outputs:rgb\n            }\n        }\n' +
+      cor('Moldura', cl, 0.6) + cor('Verso', [0.012, 0.012, 0.012], 0.9) + '    }\n}\n';
   }
 
   var ARNativo = {
@@ -1010,7 +1094,9 @@
           var leitor = new FileReader();
           leitor.onload = function () {
             try {
-              var usda = new TextEncoder().encode(usdaQuadro(t.larguraCm, t.alturaCm, variante));
+              var mold = medirMoldura(tex, t.larguraCm, t.alturaCm);
+              self._qlMoldura = mold;   // diagnóstico
+              var usda = new TextEncoder().encode(usdaQuadro(t.larguraCm, t.alturaCm, variante, mold));
               var usdz = montarUsdz([{ nome: 'quadro.usda', dados: usda }, { nome: 'textures/arte.jpg', dados: new Uint8Array(leitor.result) }]);
               if (self._qlUrl) { URL.revokeObjectURL(self._qlUrl); }
               self._qlUrl = URL.createObjectURL(usdz);
