@@ -13,7 +13,7 @@
   'use strict';
 
   if (window.__maperiaProvador) { return; }
-  var API = window.__maperiaProvador = { versao: '0.8.1' };
+  var API = window.__maperiaProvador = { versao: '0.8.2' };
 
   /* =====================================================================
    * CONFIGURAÇÃO CENTRAL
@@ -2549,19 +2549,41 @@
     return CONFIG.corPadrao;
   }
 
+  /* Tema Recife (layout novo, Letícia 30/11/2026): botão em linha inteira logo abaixo
+   * da escolha do tamanho, antes de "Adicionar logo", em Azul Ciano. No Amazonas nada muda. */
+  var COR_RECIFE = '#09add0';
+  function temaRecife() {
+    try { return !!(window.LS && LS.theme && String(LS.theme.code || '').toLowerCase() === 'recife'); }
+    catch (e) { return false; }
+  }
+
+  /* O app do "Adicionar logo" põe a linha dele logo depois das medidas, às vezes depois
+   * do provador. No Recife a ordem é: medidas, Ver na minha parede, Adicionar logo. */
+  function ordenarRecife(host) {
+    var lg = document.getElementById('buttonOpenModalMaperiaStudio');
+    var linha = lg && lg.closest ? (lg.closest('.row') || lg) : lg;
+    if (linha && host && linha.parentNode === host.parentNode &&
+        (linha.compareDocumentPosition(host) & 4)) {   // a linha do logo está antes do botão
+      linha.parentNode.insertBefore(host, linha);
+    }
+  }
+
   function inserirBotao() {
     if (document.getElementById('mprv-botao')) { return true; }
     var form = document.getElementById('product_form');
     var comprar = form ? form.querySelector('.js-addtocart') : document.querySelector('.js-addtocart');
     var ancora = null, depois = true;
-    if (comprar) { ancora = (comprar.closest && comprar.closest('.form-row')) || comprar; }
+    var recife = temaRecife();
+    var variantes = recife ? (form || document).querySelector('.js-product-variants') : null;
+    if (variantes) { ancora = variantes; }
+    else if (comprar) { ancora = (comprar.closest && comprar.closest('.form-row')) || comprar; }
     else if (form) { ancora = form; }
     else {
       var gal = document.querySelector('.js-swiper-product');
       if (gal) { ancora = gal.parentNode; }
     }
     if (!ancora || !ancora.parentNode) { return false; }
-    var cor = corDaLoja();
+    var cor = recife ? COR_RECIFE : corDaLoja();
     var host = h('div', { id: 'mprv-botao' });
     var root = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
     root.appendChild(h('style', { text: cssBotaoPagina(cor) }));
@@ -2578,6 +2600,12 @@
     });
     root.appendChild(bt);
     if (depois) { ancora.parentNode.insertBefore(host, ancora.nextSibling); }
+    if (variantes) {
+      ordenarRecife(host);
+      var obsLogo = new MutationObserver(function () { ordenarRecife(host); });
+      obsLogo.observe(host.parentNode, { childList: true });
+      setTimeout(function () { obsLogo.disconnect(); }, 10000);
+    }
     return true;
   }
 
@@ -2614,6 +2642,7 @@
       selecionadoNaPagina: t.lista[ProductDimensions.selecionadoNaPagina(t)] || null,
       imagensDaGaleria: ProductImageManager.urlsDaGaleria().length,
       botaoInserido: !!document.getElementById('mprv-botao'),
+      temaRecife: temaRecife(),
       camera: Compat.temCamera(),
       navegadorInterno: Compat.navegadorInterno()
     };
