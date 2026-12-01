@@ -13,7 +13,7 @@
   'use strict';
 
   if (window.__maperiaProvador) { return; }
-  var API = window.__maperiaProvador = { versao: '0.8.2' };
+  var API = window.__maperiaProvador = { versao: '0.8.3' };
 
   /* =====================================================================
    * CONFIGURAÇÃO CENTRAL
@@ -2604,7 +2604,8 @@
       ordenarRecife(host);
       var obsLogo = new MutationObserver(function () { ordenarRecife(host); });
       obsLogo.observe(host.parentNode, { childList: true });
-      setTimeout(function () { obsLogo.disconnect(); }, 10000);
+      // v0.8.3: o app do logo só carrega na 1ª interação do cliente (toque/rolagem), a qualquer
+      // momento; por isso o observador fica ligado (olha só este bloco, custo mínimo).
     }
     return true;
   }
