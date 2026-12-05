@@ -13,7 +13,7 @@
   'use strict';
 
   if (window.__maperiaProvador) { return; }
-  var API = window.__maperiaProvador = { versao: '0.8.4' };
+  var API = window.__maperiaProvador = { versao: '0.8.5' };
 
   /* =====================================================================
    * CONFIGURAÇÃO CENTRAL
@@ -83,7 +83,10 @@
     corMolduraPadrao: [196, 150, 98],  // cor da lateral quando não dá para medir na foto (madeira natural)
     // Chrome/Firefox/Edge do iPhone dizem que não têm AR (relList.supports('ar') = false), mas abrem o
     // AR Quick Look pelo link. 'teste' = só com ?provador-ar=chrome (vale na sessão); true = para todos
-    arNavegadoresIOS: 'teste'
+    arNavegadoresIOS: 'teste',
+    // dentro do Instagram/Facebook/TikTok: botão que abre a mesma página no Safari (iPhone) ou no Chrome
+    // (Android), já com o provador aberto. 'teste' = só com ?provador-abrir=teste (vale na sessão); true = todos
+    abrirNoNavegador: 'teste'
   };
 
   /* =====================================================================
@@ -496,6 +499,24 @@
       return this.ios() && /CriOS|FxiOS|EdgiOS/.test(ua) && !this.navegadorInterno();
     }
   };
+  function abrirNoNavegadorLiberado() {
+    if (CONFIG.abrirNoNavegador === true) { return true; }
+    if (CONFIG.abrirNoNavegador !== 'teste') { return false; }
+    var q = location.search || '', chave = 'mprv-abrir';
+    try {
+      if (/[?&]provador-abrir=teste\b/.test(q)) { sessionStorage.setItem(chave, '1'); }
+      return sessionStorage.getItem(chave) === '1';
+    } catch (e) { return /[?&]provador-abrir=teste\b/.test(q); }
+  }
+  // endereço desta página para abrir fora do app, com o provador já aberto ao chegar
+  function urlForaDoApp() {
+    var q = (location.search || '').replace(/[?&]provador-abrir=[^&]*/g, '').replace(/^&/, '?');
+    q += (q ? '&' : '?') + 'provador-abrir=1';
+    var url = location.origin + location.pathname + q;
+    if (Compat.ios()) { return 'x-safari-' + url; }   // iOS 17+: abre no Safari
+    return 'intent://' + location.host + location.pathname + q +
+      '#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=' + encodeURIComponent(url) + ';end';
+  }
   function arNavegadoresIOSLiberado() {
     if (CONFIG.arNavegadoresIOS === true) { return true; }
     if (CONFIG.arNavegadoresIOS !== 'teste') { return false; }
@@ -1586,18 +1607,25 @@
         filhos.push(btn('Usar uma foto da parede', semApi ? 'pri' : 'sec', function () { self.escolherFoto(); }));
         // iPhone fora do Safari (Instagram, Chrome…): o AR da Apple só abre no Safari
         if (Compat.ios() && this.arTipo === '' && this.temMedidas()) {
-          filhos.push(h('div', { class: 'alt' }, [
-            document.createTextNode('Para ver em tamanho real, abra no Safari · '),
-            h('button', { text: 'copiar link', onclick: function () { self.copiarLink(); } })
-          ]));
+          if (interno && abrirNoNavegadorLiberado()) {
+            // dentro do Instagram/Facebook/TikTok: leva direto ao Safari, onde o AR funciona
+            filhos.push(btn('Ver em tamanho real no Safari', 'sec', function () { self.abrirForaDoApp(); }));
+          } else {
+            filhos.push(h('div', { class: 'alt' }, [
+              document.createTextNode('Para ver em tamanho real, abra no Safari · '),
+              h('button', { text: 'copiar link', onclick: function () { self.copiarLink(); } })
+            ]));
+          }
         }
       }
       if ((interno || semApi) && !comAR && !Compat.ios()) {
         filhos.push(interno
-          ? h('div', { class: 'alt' }, [
-            document.createTextNode('Se a câmera não abrir, abra no Chrome · '),
-            h('button', { text: 'copiar link', onclick: function () { self.copiarLink(); } })
-          ])
+          ? (abrirNoNavegadorLiberado()
+            ? btn('Ver em tamanho real no Chrome', 'sec', function () { self.abrirForaDoApp(); })
+            : h('div', { class: 'alt' }, [
+              document.createTextNode('Se a câmera não abrir, abra no Chrome · '),
+              h('button', { text: 'copiar link', onclick: function () { self.copiarLink(); } })
+            ]))
           : h('div', { class: 'alt', text: 'Este navegador não libera a câmera. Use uma foto da parede.' }));
       }
       filhos.push(h('p', { class: 'peq', text: 'Nada é gravado nem enviado.' }));
@@ -1954,6 +1982,23 @@
       if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(url).then(ok, function () { self.toast(url, 6000); }); return; }
     } catch (e) { /* segue */ }
     this.toast(url, 6000);
+  };
+
+  // abre a página no Safari/Chrome; se o app não deixar (a página continua aqui), copia o link
+  Provador.prototype.abrirForaDoApp = function () {
+    var self = this, saiu = false;
+    var marca = function () { saiu = true; };
+    document.addEventListener('visibilitychange', marca);
+    window.addEventListener('pagehide', marca);
+    window.addEventListener('blur', marca);
+    setTimeout(function () {
+      document.removeEventListener('visibilitychange', marca);
+      window.removeEventListener('pagehide', marca);
+      window.removeEventListener('blur', marca);
+      API._ultimoAbrirFora = { saiu: saiu, url: urlForaDoApp() };   // diagnóstico
+      if (!saiu && document.visibilityState === 'visible') { self.copiarLink(); }
+    }, 1800);
+    location.href = urlForaDoApp();
   };
 
   Provador.prototype.irParaLoja = function () {
@@ -2719,9 +2764,12 @@
       var temMedida = false;
       for (var i = 0; i < tams.lista.length; i++) { if (tams.lista[i].larguraCm) { temMedida = true; } }
       if (!temMedida) { return; }   // alfinetes, bonés etc.: sem botão
-      if (inserirBotao()) { return; }
+      // chegou do Instagram/Facebook/TikTok pelo botão "Ver em tamanho real": abre o provador sozinho
+      var autoAbrir = /[?&]provador-abrir=1\b/.test(location.search || '');
+      var aposBotao = function () { if (autoAbrir) { autoAbrir = false; setTimeout(function () { abrirProvador(); }, 600); } };
+      if (inserirBotao()) { aposBotao(); return; }
       // o formulário ainda não apareceu: observa por no máximo 8 s e desliga
-      var obs = new MutationObserver(function () { if (inserirBotao()) { obs.disconnect(); } });
+      var obs = new MutationObserver(function () { if (inserirBotao()) { obs.disconnect(); aposBotao(); } });
       obs.observe(document.body, { childList: true, subtree: true });
       setTimeout(function () { obs.disconnect(); }, 8000);
     } catch (e) { log('erro ao iniciar', e); }
