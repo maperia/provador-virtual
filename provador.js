@@ -13,7 +13,7 @@
   'use strict';
 
   if (window.__maperiaProvador) { return; }
-  var API = window.__maperiaProvador = { versao: '0.8.3' };
+  var API = window.__maperiaProvador = { versao: '0.8.4' };
 
   /* =====================================================================
    * CONFIGURAÇÃO CENTRAL
@@ -80,7 +80,10 @@
     espessuraCm: 1.5,          // altura da moldura no modelo 3D do AR ("1,5 cm de largura e 1,5 cm de altura", foto de detalhe da galeria)
     molduraCm: 1.5,            // largura da moldura quando não dá para medir na foto
     rebaixoArteCm: 0.5,        // quanto a arte fica abaixo da frente da moldura (relevo, só visual)
-    corMolduraPadrao: [196, 150, 98]   // cor da lateral quando não dá para medir na foto (madeira natural)
+    corMolduraPadrao: [196, 150, 98],  // cor da lateral quando não dá para medir na foto (madeira natural)
+    // Chrome/Firefox/Edge do iPhone dizem que não têm AR (relList.supports('ar') = false), mas abrem o
+    // AR Quick Look pelo link. 'teste' = só com ?provador-ar=chrome (vale na sessão); true = para todos
+    arNavegadoresIOS: 'teste'
   };
 
   /* =====================================================================
@@ -486,8 +489,22 @@
       if (/musical_ly|TikTok|BytedanceWebview/i.test(ua)) { return 'TikTok'; }
       return null;
     },
-    ios: function () { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+    ios: function () { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); },
+    // Chrome (CriOS), Firefox (FxiOS) ou Edge (EdgiOS) no iPhone/iPad; fora dos navegadores internos dos apps
+    outroNavegadorIOS: function () {
+      var ua = navigator.userAgent || '';
+      return this.ios() && /CriOS|FxiOS|EdgiOS/.test(ua) && !this.navegadorInterno();
+    }
   };
+  function arNavegadoresIOSLiberado() {
+    if (CONFIG.arNavegadoresIOS === true) { return true; }
+    if (CONFIG.arNavegadoresIOS !== 'teste') { return false; }
+    var q = location.search || '', chave = 'mprv-ar-chrome';
+    try {
+      if (/[?&]provador-ar=chrome\b/.test(q)) { sessionStorage.setItem(chave, '1'); }
+      return sessionStorage.getItem(chave) === '1';
+    } catch (e) { return /[?&]provador-ar=chrome\b/.test(q); }
+  }
 
   /* =====================================================================
    * CameraManager
@@ -1068,6 +1085,8 @@
         var a = document.createElement('a');
         if (a.relList && a.relList.supports && a.relList.supports('ar')) { this._tipo = 'ios'; return Promise.resolve('ios'); }
       } catch (e) { /* segue */ }
+      // Chrome/Firefox/Edge do iPhone: respondem "não", mas abrem o AR Quick Look pelo link
+      if (Compat.outroNavegadorIOS() && arNavegadoresIOSLiberado()) { this._tipo = 'ios'; this._semConfirmacao = true; return Promise.resolve('ios'); }
       if (navigator.xr && navigator.xr.isSessionSupported) {
         return navigator.xr.isSessionSupported('immersive-ar').then(function (ok) { self._tipo = ok ? 'android' : ''; return self._tipo; }, function () { self._tipo = ''; return ''; });
       }
@@ -1123,6 +1142,26 @@
         if (ev.data === '_apple_ar_quicklook_button_tapped') { prov.irParaLoja(); }
       });
       document.body.appendChild(a);
+      // rede de segurança (só nos navegadores que não confirmam AR): se a página não sair da frente
+      // em 2,5 s, o AR não abriu; volta para a tela inicial, já sem o AR, com a câmera como opção
+      if (this._semConfirmacao) {
+        var self = this, saiu = false;
+        var marca = function () { saiu = true; };
+        document.addEventListener('visibilitychange', marca);
+        window.addEventListener('blur', marca);
+        window.addEventListener('pagehide', marca);
+        setTimeout(function () {
+          document.removeEventListener('visibilitychange', marca);
+          window.removeEventListener('blur', marca);
+          window.removeEventListener('pagehide', marca);
+          self._ultimoTeste = { abriu: saiu, quando: new Date().toISOString() };   // diagnóstico
+          if (!saiu && document.visibilityState === 'visible') {
+            self._tipo = ''; prov.arTipo = '';
+            prov.mostrarTela('intro');
+            prov.toast('O AR não abriu neste navegador. Use a câmera aqui ou abra no Safari.', 5000);
+          }
+        }, 2500);
+      }
       a.click();
       setTimeout(function () { if (a.parentNode) { a.parentNode.removeChild(a); } }, 60000);
     },
